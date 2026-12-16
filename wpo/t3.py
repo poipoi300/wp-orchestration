@@ -26,8 +26,9 @@ if TYPE_CHECKING:
     from .context import Context
 
 
-# The model option that carries a route's effort, by the name each T3 provider gives it.
-EFFORT_OPTIONS = ("effort", "reasoningEffort", "thinking_level")
+# The model option that carries a route's effort, by the name each T3 provider gives it. Antigravity
+# renamed `thinking_level` to `thought_level`; older T3 builds still advertise the former.
+EFFORT_OPTIONS = ("effort", "reasoningEffort", "thought_level", "thinking_level")
 TERMINAL_STATES = ("done", "failed", "cancelled")
 # Kinds asked again once their last request finished: the same attention reason can recur, and a
 # failed or cancelled checkout must be preparable again. Sessions have their own receipts;
@@ -147,7 +148,7 @@ class Bridge:
         options = dict(self.settings.get("options", {}).get(provider_id, {}))
         if effort := route.get("effort"):
             # Providers name the effort option differently: Claude `effort`, Codex `reasoningEffort`,
-            # Antigravity `thinking_level`.
+            # Antigravity `thought_level` (`thinking_level` before T3 renamed it).
             field = next((o for o in model.get("options", []) if o["id"] in EFFORT_OPTIONS), None)
             if not field or effort not in field["values"]:
                 raise T3Error(f"T3 model {requested} does not advertise effort {effort!r}")

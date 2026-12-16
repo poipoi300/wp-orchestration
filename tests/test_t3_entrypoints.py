@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # native_fixtures
 
-from native_fixtures import CAPABILITIES, ROUTE, NativeTestCase, init_repository
+from native_fixtures import ANTIGRAVITY_CAPABILITIES, CAPABILITIES, ROUTE, NativeTestCase, init_repository
 
 from wpo import dashboard, session
 from wpo.integrate import Integration
@@ -80,15 +80,19 @@ class T3BackendTests(NativeTestCase):
         unavailable = Route("local-private", "local", "local", "private-model", "high", 42, True, "local")
         self.assertFalse(AvailabilityOracle(self.context.router).route(unavailable).available)
 
-    def test_antigravity_effort_is_its_thinking_level(self) -> None:
-        capabilities = json.loads(json.dumps(CAPABILITIES))
-        capabilities["providers"].append({"providerInstanceId": "antigravity", "canRunChildTask": True, "models": [
-            {"id": "gemini-3.8-flash", "options": [{"id": "thinking_level", "values": ["low", "medium", "high"]}]}]})
-        self.bridge.attach("coordinator", capabilities)
-        # The bundled agy routes name T3's model with the effort apart (agy's CLI takes the same as --model/--effort).
-        bundled = dataclasses.asdict(self.context.router.find_route("agy-gemini-flash-medium"))
-        target = self.bridge.target(bundled)
-        self.assertEqual(target, {"providerInstanceId": "antigravity", "model": "gemini-3.8-flash", "options": {"thinking_level": "medium"}})
+    def test_antigravity_effort_option_targets_both_recorded_generations(self) -> None:
+        for option, entry in ANTIGRAVITY_CAPABILITIES.items():
+            with self.subTest(option=option):
+                capabilities = json.loads(json.dumps(CAPABILITIES))
+                capabilities["providers"].append(json.loads(json.dumps(entry)))
+                self.bridge.attach("coordinator", capabilities)
+                # The bundled agy routes name T3's model with the effort apart (agy's CLI takes the same as --model/--effort).
+                bundled = self.context.router.find_route("agy-gemini-flash-medium")
+                target = self.bridge.target(dataclasses.asdict(bundled))
+                self.assertEqual(target, {"providerInstanceId": "antigravity", "model": "gemini-3.8-flash", "options": {option: "medium"}})
+                self.assertTrue(AvailabilityOracle(self.context.router).route(bundled).available)
+                with self.assertRaisesRegex(T3Error, "does not advertise effort 'xhigh'"):
+                    self.bridge.target({**dataclasses.asdict(bundled), "effort": "xhigh"})
 
     def test_attach_rejects_a_thread_from_another_actual_repository(self) -> None:
         with self.assertRaisesRegex(T3Error, "actual T3 project root"):
