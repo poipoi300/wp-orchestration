@@ -41,7 +41,7 @@ class DashboardNetworkConfigTests(unittest.TestCase):
         server.assert_called_once_with(("0.0.0.0", 12345), mock.sentinel.hub)
 
     def test_network_changes_replace_the_server(self) -> None:
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         project = Project.locate(scratch.root)
         default = MachineConfig({**scratch.machine.raw, "dashboard": {**DEFAULTS["dashboard"], "autostart": True}})
         lan = MachineConfig({**default.raw, "dashboard": {**default.raw["dashboard"], "host": "0.0.0.0", "allowed_hosts": ["192.168.1.20"]}})
@@ -64,7 +64,7 @@ class DashboardNetworkConfigTests(unittest.TestCase):
 
 class DashboardLANHTTPTests(unittest.TestCase):
     def setUp(self) -> None:
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         machine = MachineConfig({**scratch.machine.raw, "dashboard": {**DEFAULTS["dashboard"], "autostart": False,
                                                                       "host": "0.0.0.0", "allowed_hosts": ["192.168.1.20"]}})
         self.hub = Hub(DashboardData(scratch.root, machine), Project.locate(scratch.root))
