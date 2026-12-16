@@ -458,7 +458,7 @@ class TierRouteTests(unittest.TestCase):
         import io
 
         from wpo import cli
-        project = DashboardProject()
+        project = DashboardProject(self)
         machine = machine_in(project.base)
         machine.raw["routing"] = self.ROUTING
         machine.raw["dashboard"] = {**machine.raw["dashboard"], "autostart": False}
@@ -2784,9 +2784,13 @@ class DashboardProject:
     """A scratch repository with a done WP, a running one and a waiting one, plus the run state a
     supervisor, a runner and a session leave behind."""
 
-    def __init__(self) -> None:
+    def __init__(self, test: unittest.TestCase) -> None:
         from wpo.project import git
-        base = Path(tempfile.mkdtemp(prefix="wpo-dashboard-"))
+        # TemporaryDirectory's cleanup also removes git's read-only object files, which Windows refuses to unlink.
+        # Build this before registering servers or threads, so its removal runs after theirs.
+        scratch = tempfile.TemporaryDirectory(prefix="wpo-dashboard-")
+        test.addCleanup(scratch.cleanup)
+        base = Path(scratch.name)
         self.base = base
         self.root = base / "repo"
         self.root.mkdir()
@@ -2827,6 +2831,31 @@ class DashboardProject:
         return log
 
 
+class DashboardProjectCleanupTests(unittest.TestCase):
+    """The scratch repository goes away with the test that made it, whether that test passed or not."""
+
+    def test_scratch_repository_is_removed_after_its_test(self) -> None:
+        created: list[Path] = []
+
+        class Uses(unittest.TestCase):
+            def test_passes(inner) -> None:
+                scratch = DashboardProject(inner)
+                created.append(scratch.base)
+                scratch.write_run_state()
+
+            def test_fails(inner) -> None:
+                created.append(DashboardProject(inner).base)
+                inner.fail("deliberate")
+
+        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        result = unittest.TestResult()
+        with mock.patch.object(tempfile, "tempdir", str(temp_root)):
+            unittest.TestSuite([Uses("test_passes"), Uses("test_fails")]).run(result)
+        self.assertEqual((result.testsRun, len(result.failures), result.errors), (2, 1, []))
+        self.assertEqual([path.parent for path in created], [temp_root, temp_root])
+        self.assertEqual(sorted(temp_root.iterdir()), [])
+
+
 class DashboardDataTests(unittest.TestCase):
     """The board assembled from run state, read without disturbing it."""
 
@@ -2834,7 +2863,7 @@ class DashboardDataTests(unittest.TestCase):
         from unittest import mock
         from wpo.dashboard_data import DashboardData
 
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         machine = MachineConfig({**scratch.machine.raw, "execution_mode": "t3"})
         with mock.patch.object(MachineConfig, "load", return_value=machine):
             snapshot = DashboardData(scratch.root).snapshot()
@@ -2844,7 +2873,7 @@ class DashboardDataTests(unittest.TestCase):
 
     def test_snapshot_lanes_wps_merges_and_milestones(self) -> None:
         from wpo.dashboard_data import DashboardData
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         scratch.write_run_state()
         snapshot = DashboardData(scratch.root, scratch.machine).snapshot()
         lane = next(lane for lane in snapshot["lanes"] if lane["name"] == "core")
@@ -2872,7 +2901,7 @@ class DashboardDataTests(unittest.TestCase):
 
     def test_detail_and_run_files_stay_inside_the_runs_directory(self) -> None:
         from wpo.dashboard_data import DashboardData, DashboardDataError
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         scratch.write_run_state()
         data = DashboardData(scratch.root, scratch.machine)
         detail = data.wp_detail("WP-0002")
@@ -2889,7 +2918,7 @@ class DashboardDataTests(unittest.TestCase):
 
     def test_usage_windows_carry_their_ceilings(self) -> None:
         from wpo.dashboard_data import DashboardData
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         now = time.time()
         windows = [{"family": "claude", "label": "5h", "used_percent": 90.0, "window_seconds": 18000, "resets_at": now + 3600},
                    {"family": "claude", "label": "7d", "used_percent": 40.0, "window_seconds": 604800, "resets_at": now + 86400}]
@@ -2958,7 +2987,7 @@ class DashboardLifecycleTests(unittest.TestCase):
 
     def setUp(self) -> None:
         from wpo.project import Project
-        self.scratch = DashboardProject()
+        self.scratch = DashboardProject(self)
         self.project = Project.locate(self.scratch.root)
         self.machine = MachineConfig({**self.scratch.machine.raw, "dashboard": {**DEFAULTS["dashboard"], "autostart": True}})
         self.spawned: list[list[str]] = []
@@ -3058,7 +3087,7 @@ class DashboardServerTests(unittest.TestCase):
         from wpo.dashboard_data import DashboardData
         from wpo.dashboard_server import DashboardServer, Hub
         from wpo.project import Project
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         scratch.write_run_state()
         project = Project.locate(scratch.root)
         self.server = DashboardServer(("127.0.0.1", 0), Hub(DashboardData(scratch.root, scratch.machine), project))
@@ -3174,7 +3203,7 @@ class DashboardActionTests(unittest.TestCase):
         from wpo.dashboard_data import DashboardData
         from wpo.dashboard_server import DashboardServer, Hub
         from wpo.project import Project
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         scratch.write_run_state()
         self.hub = Hub(DashboardData(scratch.root, scratch.machine), Project.locate(scratch.root))
         self.server = DashboardServer(("127.0.0.1", 0), self.hub)
@@ -3273,7 +3302,7 @@ class UserActionTests(unittest.TestCase):
     def setUp(self) -> None:
         from wpo.context import Context
         from wpo.project import git
-        self.scratch = DashboardProject()
+        self.scratch = DashboardProject(self)
         wp_file = self.scratch.root / "docs" / "plan" / "wp" / "WP-0003-x.md"
         wp_file.write_text(wp_file.read_text(encoding="utf-8").replace("status: todo", "status: blocked")
                            .replace("## Steps", "## Context\nBuilt on WP-0002.\n\n## Steps"), encoding="utf-8")
@@ -3802,7 +3831,7 @@ class LintIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         from wpo.context import Context
         from wpo.project import git
-        self.scratch = DashboardProject()
+        self.scratch = DashboardProject(self)
         wp_dir = self.scratch.root / "docs" / "plan" / "wp"
         third = wp_dir / "WP-0003-x.md"
         third.write_text(third.read_text(encoding="utf-8").replace("status: todo", "status: blocked"), encoding="utf-8")
@@ -3961,7 +3990,7 @@ class LintIntegrationTests(unittest.TestCase):
 class ProjectConfigIsolationTests(unittest.TestCase):
     def test_a_located_projects_nested_config_is_its_own(self) -> None:
         from wpo.project import DEFAULTS, Project
-        scratch = DashboardProject()
+        scratch = DashboardProject(self)
         defaults = json.dumps(DEFAULTS, sort_keys=True, default=str)
         machine_defaults = {"audit": {"context_files": ["a.md"]}}
         first = Project.locate(scratch.root, machine_defaults)
