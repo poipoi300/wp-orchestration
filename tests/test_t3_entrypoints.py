@@ -18,7 +18,13 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # native_fixtures
 
-from native_fixtures import ANTIGRAVITY_CAPABILITIES, CAPABILITIES, ROUTE, NativeTestCase, init_repository
+from native_fixtures import (
+    ANTIGRAVITY_CAPABILITIES,
+    CAPABILITIES,
+    ROUTE,
+    NativeTestCase,
+    init_repository,
+)
 
 from wpo import dashboard, session
 from wpo.integrate import Integration
@@ -91,8 +97,27 @@ class T3BackendTests(NativeTestCase):
                 target = self.bridge.target(dataclasses.asdict(bundled))
                 self.assertEqual(target, {"providerInstanceId": "antigravity", "model": "gemini-3.8-flash", "options": {option: "medium"}})
                 self.assertTrue(AvailabilityOracle(self.context.router).route(bundled).available)
+                unadvertised = dataclasses.replace(bundled, id="agy-gemini-flash-xhigh", effort="xhigh")
                 with self.assertRaisesRegex(T3Error, "does not advertise effort 'xhigh'"):
-                    self.bridge.target({**dataclasses.asdict(bundled), "effort": "xhigh"})
+                    self.bridge.target(dataclasses.asdict(unadvertised))
+                self.assertIn("does not advertise effort 'xhigh'", AvailabilityOracle(self.context.router).route(unadvertised).reason)
+
+    def test_current_antigravity_neon_takes_xhigh_through_thought_level(self) -> None:
+        capabilities = json.loads(json.dumps(CAPABILITIES))
+        capabilities["providers"].append(json.loads(json.dumps(ANTIGRAVITY_CAPABILITIES["thought_level"])))
+        self.bridge.attach("coordinator", capabilities)
+        neon = self.bridge.target({"family": "agy", "model": "gemini-4-neon", "effort": "xhigh"})
+        self.assertEqual(neon, {"providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "xhigh"}})
+
+    def test_effort_option_follows_effort_options_order_not_the_payload_order(self) -> None:
+        # A transitional build advertising both names must not depend on its option order.
+        capabilities = json.loads(json.dumps(CAPABILITIES))
+        capabilities["providers"].append({"providerInstanceId": "antigravity", "canRunChildTask": True, "models": [
+            {"id": "gemini-4-neon", "options": [{"id": "thinking_level", "values": ["low", "medium", "high"]},
+                                                {"id": "thought_level", "values": ["low", "medium", "high", "xhigh"]}]}]})
+        self.bridge.attach("coordinator", capabilities)
+        route = {"family": "agy", "model": "gemini-4-neon", "effort": "xhigh"}
+        self.assertEqual(self.bridge.target(route)["options"], {"thought_level": "xhigh"})
 
     def test_attach_rejects_a_thread_from_another_actual_repository(self) -> None:
         with self.assertRaisesRegex(T3Error, "actual T3 project root"):

@@ -148,8 +148,10 @@ class Bridge:
         options = dict(self.settings.get("options", {}).get(provider_id, {}))
         if effort := route.get("effort"):
             # Providers name the effort option differently: Claude `effort`, Codex `reasoningEffort`,
-            # Antigravity `thought_level` (`thinking_level` before T3 renamed it).
-            field = next((o for o in model.get("options", []) if o["id"] in EFFORT_OPTIONS), None)
+            # Antigravity `thought_level` (`thinking_level` before T3 renamed it). The first name in
+            # EFFORT_OPTIONS wins, whatever order the model lists its options in.
+            advertised = {o["id"]: o for o in model.get("options", [])}
+            field = next((advertised[name] for name in EFFORT_OPTIONS if name in advertised), None)
             if not field or effort not in field["values"]:
                 raise T3Error(f"T3 model {requested} does not advertise effort {effort!r}")
             options[field["id"]] = effort
