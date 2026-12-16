@@ -6,6 +6,7 @@ Every key is optional; missing keys take the defaults below. Paths may use `~`.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -139,7 +140,8 @@ class MachineConfig:
     def load(cls, path: Path | None = None) -> MachineConfig:
         path = path or Path(os.environ.get("WPO_MACHINE_CONFIG", MACHINE_CONFIG_PATH))
         override = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        config = cls(_merge(DEFAULTS, override))
+        # A deep copy keeps nested defaults the override leaves alone from aliasing DEFAULTS itself.
+        config = cls(copy.deepcopy(_merge(DEFAULTS, override)))
         if config.execution_mode not in ("standalone", "t3"):
             raise ValueError(f"{path}: execution_mode must be 'standalone' or 't3'")
         return config

@@ -3975,5 +3975,29 @@ class ProjectConfigIsolationTests(unittest.TestCase):
         self.assertEqual(second.config["audit"]["context_files"], ["a.md"])
 
 
+class MachineConfigIsolationTests(unittest.TestCase):
+    def test_a_loaded_machine_configs_nested_values_are_its_own(self) -> None:
+        import copy
+        self.addCleanup(DEFAULTS.update, copy.deepcopy(DEFAULTS))  # a regression must not leak into later tests
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "machine.json"
+            path.write_text(json.dumps({"t3": {"cli": "t3-scratch"}, "skills": {"paths": {"a": "a/SKILL.md"}}}), encoding="utf-8")
+            defaults = json.dumps(DEFAULTS, sort_keys=True, default=str)
+            first = MachineConfig.load(path)
+            first.raw["t3"]["providers"]["claude"] = "mutated"
+            first.raw["skills"]["dirs"].append("~/mutated")
+            first.raw["skills"]["paths"]["b"] = "b/SKILL.md"
+            first.raw["dashboard"]["project_ports"]["/mutated"] = 9999
+            first.raw["usage"]["max_age_seconds"] = 0
+            self.assertEqual(json.dumps(DEFAULTS, sort_keys=True, default=str), defaults)
+            second = MachineConfig.load(path)
+            self.assertEqual(second.raw["t3"]["cli"], "t3-scratch")
+            self.assertEqual(second.raw["t3"]["providers"]["claude"], "claudeAgent")
+            self.assertEqual(second.raw["skills"]["dirs"], DEFAULTS["skills"]["dirs"])
+            self.assertEqual(second.raw["skills"]["paths"], {"a": "a/SKILL.md"})
+            self.assertEqual(second.raw["dashboard"]["project_ports"], {})
+            self.assertEqual(second.raw["usage"]["max_age_seconds"], 300)
+
+
 if __name__ == "__main__":
     unittest.main()
