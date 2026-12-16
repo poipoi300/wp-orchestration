@@ -61,9 +61,12 @@ class SchedulingTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         config = {**copy.deepcopy(DEFAULTS), "name": "same project"}
-        self.project = Project(self.directory / "repo one", config, "standalone")
+        # Fixed short absolute paths keep schtasks' command-length limit independent of the temp and checkout paths.
+        pinned = Path(Path.cwd().anchor) / "wpo"
+        self.project = Project(pinned / "repo one", config, "standalone")
         self.machine = MachineConfig({"execution_mode": "standalone", "python": str(self.directory / "python"),
                                       "state_dir": str(self.directory / "state")})
+        self.enterContext(mock.patch.object(MachineConfig, "wpo_command", return_value=[str(pinned / "python"), "-I", "-B", str(pinned / "wpo.py")]))
         self.context = SimpleNamespace(project=self.project, machine=self.machine)
         self.environment = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.directory / "config")})
         self.environment.start()

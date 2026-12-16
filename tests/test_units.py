@@ -9,6 +9,7 @@ import sys
 import time
 import tempfile
 import unittest
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import ClassVar
@@ -3918,12 +3919,21 @@ class LintIntegrationTests(unittest.TestCase):
         self.assertEqual(event["review"], "no-route")
         self.assertIn("Not run: no route", Path(event["report"]).read_text(encoding="utf-8"))
 
+    def pin_schedule_paths(self) -> None:
+        """Pin the project root, with a space so the length counts schtasks' quoting, independent of the temp directory."""
+        self.context.project = dataclasses.replace(self.context.project, root=Path("C:\\wpo scratch\\repo"))
+
+    def pin_wpo_command(self, python: str) -> AbstractContextManager[mock.MagicMock]:
+        """Pin the interpreter and entry point so the schtasks length check does not depend on the checkout path."""
+        return mock.patch.object(MachineConfig, "wpo_command", return_value=[python, "-I", "-B", "C:\\wpo\\bin\\wpo.py"])
+
     def test_schedule_registers_a_weekly_task_for_this_project(self) -> None:
         from wpo import audit
+        self.pin_schedule_paths()
+        self.enterContext(self.pin_wpo_command("C:\\Python\\python.exe"))
         arguments = audit.schedule_arguments(self.context)
+        self.assertEqual(arguments[11], 'C:\\Python\\python.exe -I -B C:\\wpo\\bin\\wpo.py --project "C:\\wpo scratch\\repo" audit --from-os-schedule')
         self.assertEqual(arguments[:11], ["schtasks", "/Create", "/TN", audit.task_name(self.context), "/SC", "WEEKLY", "/D", "MON", "/ST", "09:00", "/TR"])
-        self.assertIn(f"--project {self.context.project.root}", arguments[11].replace('"', ""))
-        self.assertTrue(arguments[11].endswith(" audit --from-os-schedule"))
         self.assertEqual(audit.remove_arguments(self.context), ["schtasks", "/Delete", "/TN", audit.task_name(self.context), "/F"])
         self.context.project.config["audit"]["schedule"] = {"day": "MONDAY", "time": "09:00"}
         with self.assertRaises(audit.AuditError):
@@ -3931,6 +3941,38 @@ class LintIntegrationTests(unittest.TestCase):
         self.context.project.config["audit"]["schedule"] = {"day": "TUE", "time": "9am"}
         with self.assertRaises(audit.AuditError):
             audit.schedule_arguments(self.context)
+
+    def test_schedule_rejects_a_command_over_the_schtasks_limit(self) -> None:
+        from wpo import audit
+
+        def interpreter(length: int) -> str:
+            return "C:\\" + "p" * (length - len("C:\\.exe")) + ".exe"
+
+        self.assertEqual(audit.SCHTASKS_COMMAND_LIMIT, 261)
+        self.pin_schedule_paths()
+        with self.pin_wpo_command(interpreter(10)):
+            spare = 261 - len(audit.schedule_arguments(self.context)[11])
+        with self.pin_wpo_command(interpreter(10 + spare)):
+            self.assertEqual(len(audit.schedule_arguments(self.context)[11]), 261)
+        with self.pin_wpo_command(interpreter(11 + spare)), self.assertRaisesRegex(audit.AuditError, "is 262 characters, over schtasks' 261"):
+            audit.schedule_arguments(self.context)
+
+
+class ProjectConfigIsolationTests(unittest.TestCase):
+    def test_a_located_projects_nested_config_is_its_own(self) -> None:
+        from wpo.project import DEFAULTS, Project
+        scratch = DashboardProject()
+        defaults = json.dumps(DEFAULTS, sort_keys=True, default=str)
+        machine_defaults = {"audit": {"context_files": ["a.md"]}}
+        first = Project.locate(scratch.root, machine_defaults)
+        first.config["audit"]["schedule"]["time"] = "23:59"
+        first.config["audit"]["context_files"].append("b.md")
+        first.config["gate"]["extra"].append("c.md")
+        self.assertEqual(json.dumps(DEFAULTS, sort_keys=True, default=str), defaults)
+        self.assertEqual(machine_defaults, {"audit": {"context_files": ["a.md"]}})
+        second = Project.locate(scratch.root, machine_defaults)
+        self.assertEqual(second.config["audit"]["schedule"]["time"], "09:00")
+        self.assertEqual(second.config["audit"]["context_files"], ["a.md"])
 
 
 if __name__ == "__main__":
