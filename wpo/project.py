@@ -6,6 +6,7 @@ or policy change applies to every lane at once and no worktree carries a stale c
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -322,7 +323,8 @@ class Project:
         # Every key overrides its default on its own (objects merge per key), so `{}` is all defaults.
         override = json.loads(config_path.read_text(encoding="utf-8"))
         defaults_copy = dict(machine_defaults or {})
-        config = _merge(_merge({**DEFAULTS, "name": root.name}, defaults_copy), override)
+        # `_merge` shares untouched nested values with its inputs; copy so this project's config never aliases them.
+        config = copy.deepcopy(_merge(_merge({**DEFAULTS, "name": root.name}, defaults_copy), override))
         unknown = (set(override) | set(defaults_copy)) - set(DEFAULTS) - {"name", "$comment"}
         if unknown:
             raise ProjectError(f"{config_path}: unknown keys {sorted(unknown)}")

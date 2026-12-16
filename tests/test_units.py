@@ -3933,5 +3933,22 @@ class LintIntegrationTests(unittest.TestCase):
             audit.schedule_arguments(self.context)
 
 
+class ProjectConfigIsolationTests(unittest.TestCase):
+    def test_a_located_projects_nested_config_is_its_own(self) -> None:
+        from wpo.project import DEFAULTS, Project
+        scratch = DashboardProject()
+        defaults = json.dumps(DEFAULTS, sort_keys=True, default=str)
+        machine_defaults = {"audit": {"context_files": ["a.md"]}}
+        first = Project.locate(scratch.root, machine_defaults)
+        first.config["audit"]["schedule"]["time"] = "23:59"
+        first.config["audit"]["context_files"].append("b.md")
+        first.config["gate"]["extra"].append("c.md")
+        self.assertEqual(json.dumps(DEFAULTS, sort_keys=True, default=str), defaults)
+        self.assertEqual(machine_defaults, {"audit": {"context_files": ["a.md"]}})
+        second = Project.locate(scratch.root, machine_defaults)
+        self.assertEqual(second.config["audit"]["schedule"]["time"], "09:00")
+        self.assertEqual(second.config["audit"]["context_files"], ["a.md"])
+
+
 if __name__ == "__main__":
     unittest.main()
