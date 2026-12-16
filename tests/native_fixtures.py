@@ -27,6 +27,16 @@ CAPABILITIES = {
         {"providerInstanceId": "claudeAgent", "canRunChildTask": False, "models": []},
     ],
 }
+# Antigravity provider entries as T3's orchestrator_capabilities recorded them. T3 renamed the
+# effort option from `thinking_level` (2026-11-18) to `thought_level` (2026-12-16, which also
+# reported gemini-4-neon only under `search: "neon"`); both generations must keep targeting.
+ANTIGRAVITY_CAPABILITIES = {
+    "thinking_level": {"providerInstanceId": "antigravity", "driverKind": "antigravity", "canRunChildTask": True, "models": [
+        {"id": "gemini-3.8-flash", "options": [{"id": "thinking_level", "values": ["low", "medium", "high"], "default": "medium"}]}]},
+    "thought_level": {"providerInstanceId": "antigravity", "driverKind": "antigravity", "canRunChildTask": True, "models": [
+        {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "options": [{"id": "thought_level", "values": ["low", "medium", "high", "xhigh"], "default": "high"}]},
+        {"id": "gemini-3.8-flash", "options": [{"id": "thought_level", "values": ["low", "medium", "high"], "default": "medium"}]}]},
+}
 ROUTE = {"id": "gpt-sol-high", "family": "gpt", "harness": "gpt", "model": "sol", "effort": "high", "cost_class": "subscription"}
 
 
