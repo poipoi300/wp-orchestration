@@ -11,9 +11,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # config_fixtures
+
+from config_fixtures import machine_config
 
 from wpo import routing
-from wpo.machine import DEFAULTS, MachineConfig
+from wpo.machine import MachineConfig
 from wpo.session_brief import BriefError, carried_user_rules
 
 
@@ -27,7 +30,7 @@ class RouteRuleTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.machine = MachineConfig({**DEFAULTS, "state_dir": str(self.root), "execution_mode": "standalone"})
+        self.machine = machine_config({"state_dir": str(self.root), "execution_mode": "standalone"})
         self.router = routing.Router(self.machine, {"routes": [route_entry("builder"), route_entry("review")]})
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(routing.Router, "catalog_routes", return_value=[]).start()

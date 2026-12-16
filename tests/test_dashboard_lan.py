@@ -11,19 +11,22 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # config_fixtures
 
+from config_fixtures import machine_config
 from test_units import DashboardProject
 
+from wpo.config_merge import merge_config
 from wpo.dashboard import ensure_running, read_state
 from wpo.dashboard_data import DashboardData
 from wpo.dashboard_server import DashboardServer, Hub, bind
-from wpo.machine import DEFAULTS, MachineConfig
+from wpo.machine import MachineConfig
 from wpo.project import Project
 
 
 class DashboardNetworkConfigTests(unittest.TestCase):
     def machine(self, **network) -> MachineConfig:
-        return MachineConfig({**DEFAULTS, "dashboard": {**DEFAULTS["dashboard"], **network}})
+        return machine_config({"dashboard": network})
 
     def test_loopback_is_default_and_wildcard_needs_approved_addresses(self) -> None:
         self.assertEqual(self.machine().dashboard_host, "127.0.0.1")
@@ -43,7 +46,7 @@ class DashboardNetworkConfigTests(unittest.TestCase):
     def test_network_changes_replace_the_server(self) -> None:
         scratch = DashboardProject(self)
         project = Project.locate(scratch.root)
-        default = MachineConfig({**scratch.machine.raw, "dashboard": {**DEFAULTS["dashboard"], "autostart": True}})
+        default = MachineConfig(merge_config(scratch.machine.raw, {"dashboard": {"autostart": True}}))
         lan = MachineConfig({**default.raw, "dashboard": {**default.raw["dashboard"], "host": "0.0.0.0", "allowed_hosts": ["192.168.1.20"]}})
         with (mock.patch("wpo.dashboard.code_version", return_value="same-code"),
               mock.patch("wpo.dashboard.server_alive", side_effect=lambda state: bool(state)),
@@ -65,8 +68,8 @@ class DashboardNetworkConfigTests(unittest.TestCase):
 class DashboardLANHTTPTests(unittest.TestCase):
     def setUp(self) -> None:
         scratch = DashboardProject(self)
-        machine = MachineConfig({**scratch.machine.raw, "dashboard": {**DEFAULTS["dashboard"], "autostart": False,
-                                                                      "host": "0.0.0.0", "allowed_hosts": ["192.168.1.20"]}})
+        machine = MachineConfig(merge_config(scratch.machine.raw, {"dashboard": {"autostart": False, "host": "0.0.0.0",
+                                                                                 "allowed_hosts": ["192.168.1.20"]}}))
         self.hub = Hub(DashboardData(scratch.root, machine), Project.locate(scratch.root))
         # Exercise real HTTP host headers without exposing a test server outside loopback.
         self.server = DashboardServer(("127.0.0.1", 0), self.hub)

@@ -16,8 +16,12 @@ from typing import ClassVar
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # config_fixtures
+
+from config_fixtures import machine_config, project_config
 
 from wpo import harness, routing, wpfile  # noqa: E402
+from wpo.config_merge import merge_config
 from wpo.events import Journal, UnknownEventKindError  # noqa: E402
 from wpo.machine import MachineConfig, DEFAULTS  # noqa: E402
 from wpo.staged import PlanError, parse_plan  # noqa: E402
@@ -57,8 +61,9 @@ cargo fmt --all --check
 
 
 def machine_in(directory: Path) -> MachineConfig:
-    return MachineConfig({**DEFAULTS, "execution_mode": "standalone", "state_dir": str(directory / "state"), "usage": {**DEFAULTS["usage"], "cache": str(directory / "none.json"), "script": str(directory / "none.py"),
-                                                                                                        "history": str(directory / "none.jsonl")}})
+    return machine_config({"execution_mode": "standalone", "state_dir": str(directory / "state"),
+                           "usage": {"cache": str(directory / "none.json"), "script": str(directory / "none.py"),
+                                     "history": str(directory / "none.jsonl")}})
 
 
 class WorkPackageTests(unittest.TestCase):
@@ -1209,8 +1214,6 @@ class ScratchT3ProjectCase(unittest.TestCase):
 
     def setUp(self) -> None:
         from wpo.context import Context
-        from wpo.machine import DEFAULTS as MACHINE_DEFAULTS
-        from wpo.project import DEFAULTS as PROJECT_DEFAULTS
         from wpo.project import Project, git
         from wpo.routing import Router
         self.git = git
@@ -1221,8 +1224,8 @@ class ScratchT3ProjectCase(unittest.TestCase):
         self.root.mkdir()
         for arguments in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
             git(self.root, *arguments)
-        self.project = Project(self.root, {**PROJECT_DEFAULTS, "name": "scratch", "autofix": {}}, "t3")
-        machine = MachineConfig({**MACHINE_DEFAULTS, "state_dir": str(base / "state"), "dashboard": {"autostart": False}})
+        self.project = Project(self.root, project_config({"name": "scratch"}, replace={"autofix": {}}), "t3")
+        machine = machine_config({"state_dir": str(base / "state"), "dashboard": {"autostart": False}})
         self.context = Context(self.project, machine, Router(machine, project=self.project), Journal(self.project.runs_dir))
         (self.root / ".gitignore").write_text(".orchestration/\n", encoding="utf-8")
 
@@ -2312,8 +2315,8 @@ class AutofixTests(unittest.TestCase):
 
     def test_project_overrides_one_fixer_by_name(self) -> None:
         from wpo.autofix import AutofixConfigError, configured_fixers
-        from wpo.project import DEFAULTS, _merge
-        config = _merge(DEFAULTS, {"autofix": {"rustfmt": {"globs": ["*.rs"], "command": ["rustfmt"]}, "ruff-check": None,
+        from wpo.project import DEFAULTS
+        config = merge_config(DEFAULTS, {"autofix": {"rustfmt": {"globs": ["*.rs"], "command": ["rustfmt"]}, "ruff-check": None,
                                                "ruff-format": {"command": ["ruff", "format"]}}})
         fixers = {fixer.name: fixer for fixer in configured_fixers(config)}
         self.assertEqual(list(fixers), ["ruff-format", "trailing-whitespace", "end-of-file", "rustfmt"])
@@ -2989,7 +2992,7 @@ class DashboardLifecycleTests(unittest.TestCase):
         from wpo.project import Project
         self.scratch = DashboardProject(self)
         self.project = Project.locate(self.scratch.root)
-        self.machine = MachineConfig({**self.scratch.machine.raw, "dashboard": {**DEFAULTS["dashboard"], "autostart": True}})
+        self.machine = MachineConfig(merge_config(self.scratch.machine.raw, {"dashboard": {"autostart": True}}))
         self.spawned: list[list[str]] = []
         self.terminated: list[int] = []
         # The spawned "server" is this test process: alive, a python, and not to be killed.
@@ -3660,9 +3663,7 @@ owns: [{owns}]
 
 def lint_settings(**overrides) -> object:
     from wpo.lint import LintSettings
-    from wpo.project import DEFAULTS as PROJECT_DEFAULTS
-    lint_config = {**PROJECT_DEFAULTS["lint"], **overrides.pop("lint", {})}
-    return LintSettings.from_config({**PROJECT_DEFAULTS, "lint": lint_config, **overrides})
+    return LintSettings.from_config(project_config(overrides))
 
 
 class LintChecksTests(unittest.TestCase):

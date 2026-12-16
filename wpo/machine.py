@@ -6,7 +6,6 @@ Every key is optional; missing keys take the defaults below. Paths may use `~`.
 
 from __future__ import annotations
 
-import copy
 import json
 import os
 import shutil
@@ -16,6 +15,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 
 from . import ENTRY_POINT
+from .config_merge import merge_config
 
 # WPO_MACHINE_CONFIG points tests (and their subprocesses) at a scratch machine configuration.
 MACHINE_CONFIG_PATH = Path(os.environ.get("WPO_MACHINE_CONFIG", Path.home() / ".claude" / "wp-orchestration.json"))
@@ -119,13 +119,6 @@ def _expand(value: str) -> Path:
     return Path(value).expanduser()
 
 
-def _merge(base: dict, override: dict) -> dict:
-    merged = dict(base)
-    for key, value in override.items():
-        merged[key] = _merge(base[key], value) if isinstance(value, dict) and isinstance(base.get(key), dict) else value
-    return merged
-
-
 class ExecutionModeError(RuntimeError):
     """A standalone engine operation was requested while T3 owns execution."""
 
@@ -140,8 +133,7 @@ class MachineConfig:
     def load(cls, path: Path | None = None) -> MachineConfig:
         path = path or Path(os.environ.get("WPO_MACHINE_CONFIG", MACHINE_CONFIG_PATH))
         override = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        # A deep copy keeps nested defaults the override leaves alone from aliasing DEFAULTS itself.
-        config = cls(copy.deepcopy(_merge(DEFAULTS, override)))
+        config = cls(merge_config(DEFAULTS, override))
         if config.execution_mode not in ("standalone", "t3"):
             raise ValueError(f"{path}: execution_mode must be 'standalone' or 't3'")
         return config

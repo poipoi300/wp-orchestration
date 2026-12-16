@@ -13,12 +13,15 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # config_fixtures
+
+from config_fixtures import project_config
 
 from wpo.artifacts import GIB, clean_merged, cleanup_paths, remove_output, space_problem
 from wpo.context import Context
 from wpo.events import Journal
 from wpo.integrate import Integration
-from wpo.project import DEFAULTS, Project, ProjectError, git
+from wpo.project import Project, ProjectError, git
 from wpo.runner import RunOptions, run_wp
 
 
@@ -39,7 +42,7 @@ class BuildArtifactTests(unittest.TestCase):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "Fixture")
         git(self.root, "worktree", "add", "-qb", "t3/example", str(self.tree), "main")
-        self.project = Project(self.root, {**DEFAULTS, "name": "scratch", "remove_after_merge": ["{worktree}/target"]}, "t3")
+        self.project = Project(self.root, project_config({"name": "scratch", "remove_after_merge": ["{worktree}/target"]}), "t3")
         (self.project.wp_run_dir("WP-0001") / "t3-workspace.json").write_text(json.dumps({"path": str(self.tree), "branch": "t3/example"}), encoding="utf-8")
         self.context = Context(self.project, SimpleNamespace(execution_mode="t3", raw={}), None, Journal(self.project.runs_dir))
         self.output = self.tree / "target"

@@ -8,12 +8,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from config_fixtures import machine_config, project_config
+
 from wpo import session
 from wpo.context import Context
 from wpo.events import Journal
-from wpo.machine import DEFAULTS as MACHINE_DEFAULTS
-from wpo.machine import MachineConfig
-from wpo.project import DEFAULTS as PROJECT_DEFAULTS
 from wpo.project import Project, git
 from wpo.routing import Router
 from wpo.session_brief import SessionBrief
@@ -58,9 +57,9 @@ class NativeTestCase(unittest.TestCase):
         self.scratch = tempfile.TemporaryDirectory(prefix="wpo-native-")
         self.addCleanup(self.scratch.cleanup)
         self.root = Path(self.scratch.name)
-        self.project = Project(self.root, {**PROJECT_DEFAULTS, "name": "scratch", "autofix": {}}, "t3")
-        self.machine = MachineConfig({**MACHINE_DEFAULTS, "state_dir": str(self.root / "state"), "dashboard": {"autostart": False},
-                                      "t3": {**MACHINE_DEFAULTS["t3"], "cli": sys.executable, "callback_interval_seconds": 0.001}})
+        self.project = Project(self.root, project_config({"name": "scratch"}, replace={"autofix": {}}), "t3")
+        self.machine = machine_config({"state_dir": str(self.root / "state"), "dashboard": {"autostart": False},
+                                       "t3": {"cli": sys.executable, "callback_interval_seconds": 0.001}})
         self.context = Context(self.project, self.machine, Router(self.machine, project=self.project), Journal(self.project.runs_dir))
         self.bridge = Bridge(self.context)
         self.bridge.attach("coordinator", CAPABILITIES)

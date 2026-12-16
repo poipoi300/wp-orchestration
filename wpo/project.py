@@ -6,7 +6,6 @@ or policy change applies to every lane at once and no worktree carries a stale c
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import os
@@ -16,6 +15,8 @@ import sys
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
+
+from .config_merge import merge_config
 
 CONFIG_RELATIVE_PATH = Path(".orchestration") / "config.json"
 # Lead-authored task specs inside a worktree; projects gitignore it with `.orchestration/runs/`.
@@ -280,13 +281,6 @@ class ProjectError(Exception):
     """A project that cannot be located or whose configuration is invalid."""
 
 
-def _merge(base: dict, override: dict) -> dict:
-    merged = dict(base)
-    for key, value in override.items():
-        merged[key] = _merge(base[key], value) if isinstance(value, dict) and isinstance(base.get(key), dict) else value
-    return merged
-
-
 def git(root: Path, *arguments: str, check: bool = True) -> subprocess.CompletedProcess:
     completed = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if check and completed.returncode != 0:
@@ -322,9 +316,8 @@ class Project:
             raise ProjectError(f"{config_path} does not exist; copy templates/config.example.json from the skill and adapt it")
         # Every key overrides its default on its own (objects merge per key), so `{}` is all defaults.
         override = json.loads(config_path.read_text(encoding="utf-8"))
-        defaults_copy = dict(machine_defaults or {})
-        # `_merge` shares untouched nested values with its inputs; copy so this project's config never aliases them.
-        config = copy.deepcopy(_merge(_merge({**DEFAULTS, "name": root.name}, defaults_copy), override))
+        defaults_copy = merge_config(machine_defaults or {})
+        config = merge_config(DEFAULTS, {"name": root.name}, defaults_copy, override)
         unknown = (set(override) | set(defaults_copy)) - set(DEFAULTS) - {"name", "$comment"}
         if unknown:
             raise ProjectError(f"{config_path}: unknown keys {sorted(unknown)}")
