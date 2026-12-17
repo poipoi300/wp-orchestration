@@ -66,9 +66,15 @@ def machine_in(directory: Path) -> MachineConfig:
                                      "history": str(directory / "none.jsonl")}})
 
 
+def scratch_dir(test: unittest.TestCase, *, prefix: str | None = None) -> Path:
+    """Create a temporary directory removed when `test` finishes, including on failure or skip."""
+    # TemporaryDirectory's cleanup also removes git's read-only object files, which Windows refuses to unlink.
+    return Path(test.enterContext(tempfile.TemporaryDirectory(prefix=prefix)))
+
+
 class WorkPackageTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.directory = Path(tempfile.mkdtemp())
+        self.directory = scratch_dir(self)
         self.path = self.directory / "WP-0042-example.md"
         self.path.write_bytes(WP_TEXT.replace("\n", "\r\n").encode())
 
@@ -118,7 +124,7 @@ class WorkPackageTests(unittest.TestCase):
 class RoutingTests(unittest.TestCase):
     def setUp(self) -> None:
         # The ordering tests use their own free routes; agy's static routes are covered on their own.
-        self.router = routing.Router(machine_in(Path(tempfile.mkdtemp())), {"legacy_keys": {"claude-opus-high": "frontier+taste"},
+        self.router = routing.Router(machine_in(scratch_dir(self)), {"legacy_keys": {"claude-opus-high": "frontier+taste"},
                                                                           "families": ["free", "local", "gpt", "claude"],
                                                                           "routes_extra": [{"id": "local-test", "family": "local", "harness": "local",
                                                                                             "model": "test-local-model", "effort": "max", "score": 39.5,
@@ -191,7 +197,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual([r.id for r in kept], ["cheap-slow", "dear-quick", "other-family", "free"])
 
     def test_over_the_weekly_pace_a_family_serves_one_step_down_before_it_waits(self) -> None:
-        router = routing.Router(machine_in(Path(tempfile.mkdtemp())), {"weekly_pace": {"claude": {"budget_percent": 70, "slack_percent": 10}}})
+        router = routing.Router(machine_in(scratch_dir(self)), {"weekly_pace": {"claude": {"budget_percent": 70, "slack_percent": 10}}})
         resets = (routing.now_utc() + timedelta(days=3.5)).timestamp()  # half the week gone: pace 45%
 
         def week(used):
@@ -245,7 +251,7 @@ class RoutingTests(unittest.TestCase):
         self.assertIn({"id": "no-key", "reason": "test"}, selection.skipped)
 
     def test_agy_routes_rank_as_free_and_share_quota_groups(self) -> None:
-        router = routing.Router(machine_in(Path(tempfile.mkdtemp())))
+        router = routing.Router(machine_in(scratch_dir(self)))
         with mock.patch.object(routing.Router, "catalog_routes", return_value=[]), \
              mock.patch.object(routing.AvailabilityOracle, "family", lambda oracle, name: routing.Availability(True)):
             simple = [entry["id"] for entry in router.select("code-simple").candidates]
@@ -275,7 +281,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(routing.agy_quota_wait("RESOURCE_EXHAUSTED"), routing.COOLDOWNS["agy_quota"])
 
     def test_policy_override(self) -> None:
-        router = routing.Router(machine_in(Path(tempfile.mkdtemp())), {"ceilings": {"claude": {"weekly": 50}}, "routes_extra": [
+        router = routing.Router(machine_in(scratch_dir(self)), {"ceilings": {"claude": {"weekly": 50}}, "routes_extra": [
             {"id": "extra", "family": "local", "harness": "command", "model": "x", "score": 60, "writes_code": True}]})
         self.assertEqual(router.policy["ceilings"]["claude"], {"five_hour": 85, "weekly": 50})
         self.assertIn("extra", [route.id for route in routing.static_routes(router.policy)])
@@ -292,7 +298,7 @@ class RoutingTests(unittest.TestCase):
 
     def test_opencode_refusal_on_stderr_is_found(self) -> None:
         from wpo.session import _fatal_line
-        stderr = Path(tempfile.mkdtemp()) / "x.stderr"
+        stderr = scratch_dir(self) / "x.stderr"
         stderr.write_bytes(b"level=WARN duplicate skill name\nlevel=ERROR error=\"AI_APICallError: Free usage limit reached. Subscribe\"\npartial")
         line, offset = _fatal_line(stderr, harness.OPENCODE_FATAL_STDERR, 0)
         self.assertIn("Free usage limit reached", line)
@@ -337,7 +343,7 @@ class TierRouteTests(unittest.TestCase):
     }
 
     def router(self, routing_override: dict | None = None) -> routing.Router:
-        machine = machine_in(Path(tempfile.mkdtemp()))
+        machine = machine_in(scratch_dir(self))
         machine.raw["routing"] = routing_override or self.ROUTING
         return routing.Router(machine)
 
@@ -394,7 +400,7 @@ class TierRouteTests(unittest.TestCase):
         self.assertEqual(routing.resolve_work_spec("code-hard@turbo", self.router().policy).mode, "standard")
 
     def test_a_later_layer_replaces_a_tiers_entry_whole(self) -> None:
-        machine = machine_in(Path(tempfile.mkdtemp()))
+        machine = machine_in(scratch_dir(self))
         machine.raw["routing"] = self.ROUTING
         router = routing.Router(machine, {"tier_routes": {"code-hard": {"routes": [["gpt-sol-high"]]}},
                                           "modes": {"hard": {"tier_routes": {"code-hard": {"routes": [["gpt-sol-xhigh"]]}}}}})
@@ -425,7 +431,7 @@ class TierRouteTests(unittest.TestCase):
         from types import SimpleNamespace
 
         from wpo.supervisor import Supervisor
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         supervisor = object.__new__(Supervisor)
         supervisor.project = SimpleNamespace(runs_dir=runs)
         supervisor.explicit_builder, supervisor.lane_builder, supervisor.escalation = None, None, lambda wp_id: None
@@ -450,7 +456,7 @@ class TierRouteTests(unittest.TestCase):
         specs = []
         context = SimpleNamespace(router=SimpleNamespace(select=lambda spec, *arguments, **keywords: specs.append(spec) or routing.Selection(spec=spec, tier=None),
                                                          policy=self.router().policy), project=None, machine=None)
-        with mock.patch.object(MachineConfig, "load", return_value=machine_in(Path(tempfile.mkdtemp()))), \
+        with mock.patch.object(MachineConfig, "load", return_value=machine_in(scratch_dir(self))), \
                 mock.patch.object(Context, "load", return_value=context), mock.patch("wpo.dashboard.autostart"), mock.patch("sys.stdout"), \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(cli.main(["route", "candidates", "--spec", "code-hard"]), 0)
@@ -520,7 +526,7 @@ class TierRouteTests(unittest.TestCase):
             return routing.Selection(spec=spec, tier="review")
 
         context = SimpleNamespace(router=SimpleNamespace(select=select), project=None, machine=None)
-        with mock.patch.object(MachineConfig, "load", return_value=machine_in(Path(tempfile.mkdtemp()))), \
+        with mock.patch.object(MachineConfig, "load", return_value=machine_in(scratch_dir(self))), \
              mock.patch.object(Context, "load", return_value=context), mock.patch("wpo.dashboard.autostart"), mock.patch("sys.stdout"):
             cli.main(["route", "candidates", "--spec", "review", "--gate"])
             cli.main(["route", "candidates", "--spec", "review"])
@@ -532,7 +538,7 @@ class TierRouteTests(unittest.TestCase):
             self.assertEqual(router.unknown_listed_routes(), ["gpt-typo"], "catalog routes are known")
 
     def test_a_wp_keeps_the_mode_it_first_ran_in(self) -> None:
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         self.assertEqual(routing.project_mode(runs), "standard")
         routing.set_project_mode(runs, "hard")
         self.assertEqual(routing.wp_mode(runs, "WP-0001"), "hard", "an unstarted WP follows the project")
@@ -562,7 +568,7 @@ class TierRouteTests(unittest.TestCase):
 
         from wpo import runner
         from wpo.session import NoRouteError
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         run = self.runner_for(runs)
         specs = []
 
@@ -589,7 +595,7 @@ class TierRouteTests(unittest.TestCase):
         from types import SimpleNamespace
 
         from wpo import runner
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         run = self.runner_for(runs)
         def session(context, spec, *arguments, on_attempt=None, **keywords):
             on_attempt()
@@ -603,7 +609,7 @@ class TierRouteTests(unittest.TestCase):
         from types import SimpleNamespace
 
         from wpo import runner
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         run = self.runner_for(runs)
         run.config = {"repair_spec": "code-simple"}
         run.emit = lambda *arguments: None
@@ -647,7 +653,7 @@ class QuotaGroupTests(unittest.TestCase):
     """Quota groups wait for their buckets to reset once a bucket passes its ceiling."""
 
     def router(self, machine_routing: dict, usage: dict | None = None) -> routing.Router:
-        directory = Path(tempfile.mkdtemp())
+        directory = scratch_dir(self)
         machine = machine_in(directory)
         machine.raw["routing"] = machine_routing
         if usage is not None:
@@ -734,7 +740,7 @@ class QuotaGroupTests(unittest.TestCase):
         quota = {"groups": {"agy-gemini": {"family": "agy", "buckets": ["gemini-5h", "gemini-weekly"]}}, "ceilings": {"five_hour": 70, "weekly": 85}}
         router = self.router({"quota_groups": quota}, usage=self.windows({"gemini-5h": (95.0, 2)}))
         router.machine.raw["execution_mode"] = "t3"
-        router.project = SimpleNamespace(runs_dir=Path(tempfile.mkdtemp()))
+        router.project = SimpleNamespace(runs_dir=scratch_dir(self))
         flash = next(route for route in routing.static_routes(routing.load_policy()) if route.id == "agy-gemini-flash-high")
         with mock.patch.object(t3.Bridge, "target", return_value={}) as target:
             oracle = router.oracle()
@@ -749,7 +755,7 @@ class FreshUsageTests(unittest.TestCase):
     """A stale usage reading never makes Claude or GPT available, and can still block a quota group."""
 
     def router(self, usage: dict, script: str | None = None, machine_routing: dict | None = None) -> routing.Router:
-        directory = Path(tempfile.mkdtemp())
+        directory = scratch_dir(self)
         machine = machine_in(directory)
         machine.raw["routing"] = machine_routing or {}
         cache = directory / "usage.json"
@@ -798,7 +804,7 @@ class FreshUsageTests(unittest.TestCase):
 
     def test_concurrent_failing_refreshes_neither_crash_nor_repeat(self) -> None:
         import threading
-        runs = Path(tempfile.mkdtemp()) / "runs"
+        runs = scratch_dir(self) / "runs"
         script = f"import pathlib, time\nwith open({str(runs)!r}, 'a') as f: f.write('x')\ntime.sleep(0.6)\n"
         router = self.router({"fetched_at": time.time() - 3600, "families": [self.family("claude", 5.0)]}, script=script)
         errors, barrier = [], threading.Barrier(3)
@@ -822,7 +828,7 @@ class FreshUsageTests(unittest.TestCase):
 
 class EventTests(unittest.TestCase):
     def test_emit_read_cursor_and_quiet_wait(self) -> None:
-        journal = Journal(Path(tempfile.mkdtemp()))
+        journal = Journal(scratch_dir(self))
         journal.emit("wp-done", "a", {"wp": "WP-1"})
         journal.emit("no-route", "b")
         self.assertEqual(journal.cursor(), 2)
@@ -834,7 +840,7 @@ class EventTests(unittest.TestCase):
             journal.emit("made-up", "x")
 
     def test_line_separators_and_partial_lines_do_not_break_reading(self) -> None:
-        journal = Journal(Path(tempfile.mkdtemp()))
+        journal = Journal(scratch_dir(self))
         journal.emit("wp-done", "aâ€¨bâ€©c\x85d")
         with journal.path.open("a", encoding="utf-8") as handle:
             handle.write('{"time": "half-writ')
@@ -845,7 +851,7 @@ class EventTests(unittest.TestCase):
 class RoundLedgerTests(unittest.TestCase):
     def test_a_round_interrupted_mid_build_is_not_counted(self) -> None:
         from wpo.runner import RoundLedger
-        path = Path(tempfile.mkdtemp()) / "attempts.json"
+        path = scratch_dir(self) / "attempts.json"
         ledger = RoundLedger(path)
         ledger.count()
         ledger.close()
@@ -857,7 +863,7 @@ class RoundLedgerTests(unittest.TestCase):
 
     def test_failures_force_evaluation_and_reset_after_it(self) -> None:
         from wpo.runner import RoundLedger
-        ledger = RoundLedger(Path(tempfile.mkdtemp()) / "attempts.json")
+        ledger = RoundLedger(scratch_dir(self) / "attempts.json")
         ledger.count()
         ledger.fail("review requested changes", "fix x")
         self.assertEqual(ledger.failures, 1)
@@ -882,7 +888,7 @@ class RoundLedgerTests(unittest.TestCase):
         from types import SimpleNamespace
 
         from wpo.runner import RoundLedger, WorkPackageRun
-        ledger = RoundLedger(Path(tempfile.mkdtemp()) / "attempts.json")
+        ledger = RoundLedger(scratch_dir(self) / "attempts.json")
         policy: dict = {}
         logged: list[str] = []
         runner = SimpleNamespace(ledger=ledger, context=SimpleNamespace(router=SimpleNamespace(policy=policy)), log=logged.append)
@@ -911,7 +917,7 @@ class RoundLedgerTests(unittest.TestCase):
         from wpo import runner as runner_module
         from wpo.runner import RoundLedger, RunPaused, WorkPackageRun
         from wpo.session import CompactionStop
-        directory = Path(tempfile.mkdtemp())
+        directory = scratch_dir(self)
         ledger = RoundLedger(directory / "attempts.json")
         continuous_guard = mock.patch("wpo.continuous.checkpoint", return_value=None)
         continuous_guard.start()
@@ -940,7 +946,7 @@ class RoundLedgerTests(unittest.TestCase):
 
     def test_attempt_ledgers_migrate(self) -> None:
         from wpo.runner import RoundLedger
-        path = Path(tempfile.mkdtemp()) / "attempts.json"
+        path = scratch_dir(self) / "attempts.json"
         path.write_text(json.dumps({"attempts": 3, "feedback": "Reviewer findings", "open": False}))
         ledger = RoundLedger(path)
         self.assertEqual((ledger.rounds, ledger.failures, ledger.feedback), (3, 3, "Reviewer findings"))
@@ -952,7 +958,7 @@ class EfficiencyReviewTests(unittest.TestCase):
 
     def test_an_interrupted_session_is_not_a_failed_round_and_is_continued(self) -> None:
         from wpo.runner import RESUMABLE_FAILURES, RoundLedger
-        ledger = RoundLedger(Path(tempfile.mkdtemp()) / "attempts.json")
+        ledger = RoundLedger(scratch_dir(self) / "attempts.json")
         ledger.count()
         ledger.interrupted_round("cut off")
         ledger.close()
@@ -991,17 +997,26 @@ class EfficiencyReviewTests(unittest.TestCase):
                 entered.set()
                 release.wait(10)
 
+        beat = scratch_dir(self) / "heartbeat"
         holder = threading.Thread(target=hold)
-        holder.start()
-        self.assertTrue(entered.wait(10))
         waiter_done = threading.Event()
-        beat = Path(tempfile.mkdtemp()) / "heartbeat"
 
         def wait_for_slot() -> None:
             with mock.patch("wpo.commands.BUILD_SLOT_POLL_SECONDS", 0.05), build_slot(1, beat, messages.append):
                 waiter_done.set()
 
         waiter = threading.Thread(target=wait_for_slot)
+
+        def stop_threads() -> None:
+            release.set()
+            if holder.is_alive():
+                holder.join(10)
+            if waiter.is_alive():
+                waiter.join(10)
+
+        self.addCleanup(stop_threads)
+        holder.start()
+        self.assertTrue(entered.wait(10))
         waiter.start()
         self.assertFalse(waiter_done.wait(0.3))
         self.assertTrue(beat.exists())
@@ -1014,7 +1029,7 @@ class EfficiencyReviewTests(unittest.TestCase):
             pass
 
     def test_a_hung_subscription_session_cools_its_whole_family(self) -> None:
-        router = routing.Router(machine_in(Path(tempfile.mkdtemp())))
+        router = routing.Router(machine_in(scratch_dir(self)))
         with mock.patch.object(routing.Router, "catalog_routes", return_value=[]):
             key, _ = router.cooldown_for(router.find_route("gpt-sol-high"), "hang", "no activity")
             self.assertEqual(key, "family:gpt")
@@ -1046,7 +1061,7 @@ class PoolCandidateTests(unittest.TestCase):
     def setUp(self) -> None:
         from types import SimpleNamespace
         from wpo.supervisor import Supervisor
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         project = SimpleNamespace(runs_dir=runs)
         self.runs = runs
         self.pool = SimpleNamespace(context=SimpleNamespace(project=project), project=project, handed_back=set(), escalation=lambda wp_id: None)
@@ -1077,7 +1092,7 @@ class ResumeTests(unittest.TestCase):
     def setUp(self) -> None:
         from types import SimpleNamespace
         lanes = {"local": {"pool": True}, "hygiene": {"builds_in_pool": True}, "plain": {}}
-        project = SimpleNamespace(runs_dir=Path(tempfile.mkdtemp()), config={"lanes": lanes}, lane=lambda name: lanes.get(name, {}),
+        project = SimpleNamespace(runs_dir=scratch_dir(self), config={"lanes": lanes}, lane=lambda name: lanes.get(name, {}),
                                   mutex_name=lambda kind, wp_id: f"wpo-test-resume-{os.getpid()}-{kind}-{wp_id}")
         self.wps = [self.wp("WP-A", "hygiene", "todo"), self.wp("WP-B", "hygiene", "review"), self.wp("WP-C", "plain", "todo"),
                     self.wp("WP-D", "", "todo")]
@@ -1124,7 +1139,7 @@ class LaneHoldTests(unittest.TestCase):
         from types import SimpleNamespace
 
         from wpo import lanes
-        context = SimpleNamespace(project=SimpleNamespace(runs_dir=Path(tempfile.mkdtemp())))
+        context = SimpleNamespace(project=SimpleNamespace(runs_dir=scratch_dir(self)))
         lanes.write_holds(context, {"old": "held before"})
         names = [f"lane-{n}" for n in range(12)]
         barrier = threading.Barrier(len(names) + 1)
@@ -1152,7 +1167,7 @@ class CatchUpWithMainTests(unittest.TestCase):
         from types import SimpleNamespace
         from wpo.project import git
         self.git = git
-        root = Path(tempfile.mkdtemp())
+        root = scratch_dir(self)
         self.main_tree, self.worktree = root / "main", root / "wt"
         self.main_tree.mkdir()
         for arguments in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
@@ -1344,7 +1359,7 @@ class BackendExitTests(ScratchT3ProjectCase):
         from wpo.runner import RunPaused, WorkPackageRun
         from wpo.session import SessionCancelled
         run = object.__new__(WorkPackageRun)
-        run.run_dir = Path(tempfile.mkdtemp())
+        run.run_dir = scratch_dir(self)
         run.context = SimpleNamespace(project=self.project, router=SimpleNamespace(find_route=lambda route_id: {"id": route_id}))
         run.ledger = SimpleNamespace(writing=None)
         run.options = SimpleNamespace(idle_minutes=None)
@@ -1364,7 +1379,7 @@ class BackendExitTests(ScratchT3ProjectCase):
         from wpo.runner import RunPaused, WorkPackageRun
         from wpo.session import SessionCancelled
         run = object.__new__(WorkPackageRun)
-        run.run_dir = Path(tempfile.mkdtemp())
+        run.run_dir = scratch_dir(self)
         run.context = SimpleNamespace(project=self.project)
         run.config = {"repair_spec": "code"}
         run.options = SimpleNamespace(idle_minutes=None)
@@ -1647,7 +1662,7 @@ class IntegrationChecksTests(unittest.TestCase):
     def test_a_check_writing_a_tracked_file_fails_the_merge(self) -> None:
         from wpo import integrate
         from wpo.project import git
-        tree = Path(tempfile.mkdtemp()) / "repo"
+        tree = scratch_dir(self) / "repo"
         tree.mkdir()
         for arguments in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
             git(tree, *arguments)
@@ -1675,8 +1690,8 @@ class IntegrationChecksTests(unittest.TestCase):
 
     def test_rounds_without_the_full_checks_never_skip_them_on_the_merge(self) -> None:
         wp = mock.Mock(round_checks=lambda round_checks, merge_checks: ["cargo test -p zm_a", *round_checks])
-        self.assertFalse(self.integration(Path(tempfile.mkdtemp()), ["cargo fmt --check"]).rounds_ran_the_full_checks(wp))
-        self.assertTrue(self.integration(Path(tempfile.mkdtemp()), ["cargo test --workspace"]).rounds_ran_the_full_checks(wp))
+        self.assertFalse(self.integration(scratch_dir(self), ["cargo fmt --check"]).rounds_ran_the_full_checks(wp))
+        self.assertTrue(self.integration(scratch_dir(self), ["cargo test --workspace"]).rounds_ran_the_full_checks(wp))
 
 
 class VerdictTests(unittest.TestCase):
@@ -1898,7 +1913,7 @@ class RoundRoutingTests(unittest.TestCase):
     def test_a_bare_final_verdict_falls_back_to_the_message_with_findings(self) -> None:
         import json as json_module
         from wpo.runner import review_text
-        log = Path(tempfile.mkdtemp()) / "review.log"
+        log = scratch_dir(self) / "review.log"
         review = "FINDING R1-F1 BLOCKING src/a.rs:3\n  Problem: wrong.\n  Fix: right.\n\nVERDICT: CHANGES_REQUESTED"
         bare = "The tests passed. The findings remain unchanged.\n\nVERDICT: CHANGES_REQUESTED"
         events = [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}} for text in (review, bare)]
@@ -1923,7 +1938,7 @@ class RoundRoutingTests(unittest.TestCase):
 
     def test_a_continue_keeps_the_session_and_other_decisions_hand_off(self) -> None:
         from wpo.runner import RoundLedger
-        ledger = RoundLedger(Path(tempfile.mkdtemp()) / "attempts.json")
+        ledger = RoundLedger(scratch_dir(self) / "attempts.json")
         session = {"route": "claude-opus-high", "harness": "claude", "session_id": "s-1", "context_tokens": 90000, "head": "abc", "spec": "code-hard"}
         ledger.record_builder(session)
         ledger.evaluated("continue", "focus on x", None)
@@ -1934,7 +1949,7 @@ class RoundRoutingTests(unittest.TestCase):
 
     def test_a_handoff_continues_the_round_without_counting_it(self) -> None:
         from wpo.runner import HANDOFF_FILE, RoundLedger, take_handoff
-        run_dir = Path(tempfile.mkdtemp())
+        run_dir = scratch_dir(self)
         ledger = RoundLedger(run_dir / "attempts.json")
         ledger.record_builder({"route": "r", "harness": "claude", "session_id": "s", "context_tokens": 1, "head": "h", "spec": "code"})
         self.assertEqual(ledger.count(), 1)
@@ -1959,7 +1974,7 @@ class RoundRoutingTests(unittest.TestCase):
 
     def test_a_stream_session_is_asked_for_its_handoff_once(self) -> None:
         from wpo.session import HandoffTrigger, HandoffWatch, StreamInput
-        directory = Path(tempfile.mkdtemp())
+        directory = scratch_dir(self)
         log = directory / "s.log"
         turn = {"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 185000}}}
         subagent_turn = {**turn, "parent_tool_use_id": "t-1", "message": {"usage": {"input_tokens": 900000}}}
@@ -1985,7 +2000,7 @@ class RoundRoutingTests(unittest.TestCase):
 
     def test_quota_handoffs_go_one_at_a_time_per_family(self) -> None:
         from wpo.session import HandoffTrigger, HandoffWatch, QuotaHandoffSlot
-        state = Path(tempfile.mkdtemp())
+        state = scratch_dir(self)
         first, second = QuotaHandoffSlot(state, "gpt", "a.log"), QuotaHandoffSlot(state, "gpt", "b.log")
         streams = [mock.Mock(ready=True, context_tokens=1000) for _ in range(2)]
         watches = [HandoffWatch(HandoffTrigger(180000, lambda: "the gpt 5h window is at 98%", lambda reason: reason, slot))
@@ -2005,7 +2020,7 @@ class RoundRoutingTests(unittest.TestCase):
         self.assertTrue(first.try_claim())
 
     def test_a_pin_skips_the_weekly_pace_but_not_the_ceilings(self) -> None:
-        router = routing.Router(machine_in(Path(tempfile.mkdtemp())), {"weekly_pace": {"claude": {"budget_percent": 70, "slack_percent": 10}}})
+        router = routing.Router(machine_in(scratch_dir(self)), {"weekly_pace": {"claude": {"budget_percent": 70, "slack_percent": 10}}})
         def windows(weekly: float) -> dict:
             return {"claude": [{"label": "5h", "used_percent": 10, "window_seconds": 18000, "resets_at": time.time() + 3600},
                                {"label": "7d", "used_percent": weekly, "window_seconds": 604800, "resets_at": time.time() + 2 * 86400}],
@@ -2020,7 +2035,7 @@ class RoundRoutingTests(unittest.TestCase):
 
     def burn_router(self, readings: list[tuple[float, float]], label: str = "5h") -> routing.Router:
         """A router whose usage history holds gpt `label` readings (minutes ago, used percent)."""
-        directory = Path(tempfile.mkdtemp())
+        directory = scratch_dir(self)
         machine = machine_in(directory)
         machine.raw["usage"]["history"] = str(directory / "history.jsonl")
         now, resets = time.time(), time.time() + 3 * 3600
@@ -2053,7 +2068,7 @@ class RoundRoutingTests(unittest.TestCase):
     def test_sleeping_and_pool_lanes_take_no_lane_slot(self) -> None:
         from types import SimpleNamespace
         from wpo.lanes import active_lanes
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         context = SimpleNamespace(project=SimpleNamespace(runs_dir=runs, config={"lanes": {"local": {"pool": True}}}))
         for lane, state in (("working", "running"), ("asleep", "sleeping"), ("local", "running"), ("gone", "running")):
             (runs / f"supervisor-{lane}.state").write_text(state, encoding="utf-8")
@@ -2066,7 +2081,7 @@ class RoundRoutingTests(unittest.TestCase):
                          ["0 s", "40 s", "12 min", "3 h", "3 h 5 min", "1 d 1 h", "2 d"])
 
     def test_a_cap_ends_every_session_of_the_family(self) -> None:
-        router = routing.Router(machine_in(Path(tempfile.mkdtemp())))
+        router = routing.Router(machine_in(scratch_dir(self)))
         started = time.time()
         resets = (routing.now_utc() + timedelta(hours=2)).timestamp()
         with mock.patch.object(routing.Router, "usage_windows", return_value={"gpt": [{"label": "5h", "used_percent": 100, "resets_at": resets}]}):
@@ -2083,7 +2098,7 @@ class RoundRoutingTests(unittest.TestCase):
     def test_a_cap_recorded_after_a_launch_ends_it_whatever_the_clocks(self) -> None:
         # Sessions take their launch time from time.time(); on Windows datetime.now() can lag it
         # by a clock tick, and a cap stamped from it then read as older than the launch.
-        router = routing.Router(machine_in(Path(tempfile.mkdtemp())))
+        router = routing.Router(machine_in(scratch_dir(self)))
         launched = time.time()
         lagging = routing.from_timestamp(launched - 0.016)
         with mock.patch.object(routing, "now_utc", return_value=lagging), \
@@ -2094,7 +2109,7 @@ class RoundRoutingTests(unittest.TestCase):
 
     def test_a_session_whose_provider_is_cut_off_is_killed(self) -> None:
         from wpo import session
-        directory = Path(tempfile.mkdtemp())
+        directory = scratch_dir(self)
         with mock.patch.object(session, "LIVENESS_POLL_SECONDS", 0.1), mock.patch.object(session, "CUT_OFF_CHECK_SECONDS", 0):
             watched = session.watch_process([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), "", directory,
                                             directory / "s.log", 5, False, cut_off=lambda: "the gpt 5h usage window is at 100%")
@@ -2102,7 +2117,7 @@ class RoundRoutingTests(unittest.TestCase):
 
     def test_a_session_compacting_without_end_is_seen(self) -> None:
         from wpo.session import StreamInput
-        log = Path(tempfile.mkdtemp()) / "s.log"
+        log = scratch_dir(self) / "s.log"
         compacting = {"type": "system", "subtype": "status", "status": "compacting"}
         log.write_text(json.dumps(compacting) + "\n", encoding="utf-8")
         stream = StreamInput(mock.Mock(), log, None)
@@ -2115,7 +2130,7 @@ class RoundRoutingTests(unittest.TestCase):
 
     def test_a_background_task_ending_after_the_answer_keeps_the_inbox_open(self) -> None:
         from wpo.session import StreamInput
-        log = Path(tempfile.mkdtemp()) / "s.log"
+        log = scratch_dir(self) / "s.log"
         events = [{"type": "system", "subtype": "task_started", "task_id": "replay"},
                   {"type": "result", "subtype": "success", "queued_turn_count": 0},
                   {"type": "system", "subtype": "task_notification", "task_id": "replay", "status": "completed"}]
@@ -2144,7 +2159,7 @@ class RoundRoutingTests(unittest.TestCase):
         with mock.patch.object(session, "validate_compaction_limits"), mock.patch.object(session, "build_brief"), \
                 mock.patch.object(session, "attempt", return_value=refused):
             with self.assertRaises(session.NoRouteError):
-                session.run_session(context, "code-hard", "builder", "prompt", Path(tempfile.mkdtemp()) / "attempt-1-builder",
+                session.run_session(context, "code-hard", "builder", "prompt", scratch_dir(self) / "attempt-1-builder",
                                     Path("."), recovery=recovery)
         recovery.assert_not_called()  # its Verify run is wasted when no route is left
 
@@ -2482,7 +2497,7 @@ class SessionCommandTests(unittest.TestCase):
     def test_log_ticks_a_step_and_writes_a_dated_keyed_line(self) -> None:
         from types import SimpleNamespace
         from wpo import session_commands
-        tree = Path(tempfile.mkdtemp())
+        tree = scratch_dir(self)
         wp_dir = tree / "docs" / "plan" / "wp"
         wp_dir.mkdir(parents=True)
         (wp_dir / "WP-0001-x.md").write_text("---\nid: WP-0001\ntitle: x\nmilestone: M0\nstatus: in_progress\ndepends_on: []\nbuilder: code\nreviewer: code\nowns: [a/**]\n---\n\n## Steps\n- [x] one\n- [ ] two\n\n"
@@ -2500,7 +2515,7 @@ class SessionCommandTests(unittest.TestCase):
 
     def test_included_files_inline_whole_files_and_sections(self) -> None:
         from wpo.session_brief import BriefError, included_files
-        tree = Path(tempfile.mkdtemp())
+        tree = scratch_dir(self)
         (tree / "spec.md").write_text("# Spec\n\n## 1. Product\nx\n\n## 2. Non-negotiable rules\nrule\n\n## 3. Next\ny\n", encoding="utf-8")
         text = included_files(tree, ["spec.md#2. Non", "spec.md"])
         self.assertTrue(text.startswith("File spec.md (section 2. Non):\n## 2. Non-negotiable rules\nrule\n\nFile spec.md:\n# Spec"))
@@ -2520,7 +2535,7 @@ class InboxTests(unittest.TestCase):
     def test_stream_delivers_inbox_messages_then_closes(self) -> None:
         from wpo import session
         from wpo.inbox import inbox_of, post_message
-        run_dir = Path(tempfile.mkdtemp())
+        run_dir = scratch_dir(self)
         post_message(run_dir, "also do X")
         log = run_dir / "attempt-1-builder.claude-opus-high.log"
         with mock.patch.object(session, "LIVENESS_POLL_SECONDS", 0.2):
@@ -2535,7 +2550,7 @@ class InboxTests(unittest.TestCase):
 
     def test_lane_running_wp_from_supervisor_log(self) -> None:
         from wpo.inbox import lane_running_wp
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         (runs / "supervisor-ai.log").write_text("x running WP-0505 (todo) for 'code'; first route a\nx WP-0505 runner exit 0; status done\n"
                                                 "x running WP-0506 (todo) for 'code'; first route a\n", encoding="utf-8")
         self.assertEqual(lane_running_wp(runs, "ai"), "WP-0506")
@@ -2546,7 +2561,7 @@ class InboxTests(unittest.TestCase):
 class TranscriptTests(unittest.TestCase):
     def test_session_page_shows_calls_results_and_messages(self) -> None:
         from wpo.transcript import render_session
-        directory = Path(tempfile.mkdtemp())
+        directory = scratch_dir(self)
         log = directory / "attempt-1-builder.local-test.log"
         events = [
             {"type": "assistant", "timestamp": "2026-10-24T10:00:00Z", "message": {"id": "m1", "content": [
@@ -2574,7 +2589,7 @@ class UsageTests(unittest.TestCase):
 
     def test_claude_log_parse(self) -> None:
         from wpo.usage import read_session
-        runs = Path(tempfile.mkdtemp())
+        runs = scratch_dir(self)
         log = runs / "WP-0001" / "attempt-1-builder.claude-opus-high.log"
         log.parent.mkdir()
         usage = {"input_tokens": 10, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000, "output_tokens": 5}
@@ -2640,8 +2655,8 @@ class KillTreeTests(unittest.TestCase):
 class ApprovalTests(unittest.TestCase):
     def setUp(self) -> None:
         from types import SimpleNamespace
-        self.runs = Path(tempfile.mkdtemp())
-        self.tree = Path(tempfile.mkdtemp())
+        self.runs = scratch_dir(self)
+        self.tree = scratch_dir(self)
         self.events: list[tuple[str, str]] = []
         project = SimpleNamespace(wp_run_dir=lambda wp_id: self.runs / wp_id, config={"command_timeout_minutes": 1})
         journal = SimpleNamespace(emit=lambda kind, message, fields=None: self.events.append((kind, message)))
@@ -2690,8 +2705,8 @@ VERDICT: CHANGES_REQUESTED"""
 
     def setUp(self) -> None:
         from types import SimpleNamespace
-        self.runs = Path(tempfile.mkdtemp())
-        self.tree = Path(tempfile.mkdtemp())
+        self.runs = scratch_dir(self)
+        self.tree = scratch_dir(self)
         self.context = SimpleNamespace(project=SimpleNamespace(wp_run_dir=lambda wp_id: self.runs / wp_id))
         self.wp = SimpleNamespace(id="WP-0001")
         self.run_dir = self.runs / "WP-0001"
@@ -2859,6 +2874,109 @@ class DashboardProjectCleanupTests(unittest.TestCase):
         self.assertEqual(sorted(temp_root.iterdir()), [])
 
 
+class ScratchDirCleanupTests(unittest.TestCase):
+    """`scratch_dir` cleans only the directories each test creates, across every test outcome."""
+
+    def test_scratch_dir_is_removed_across_outcomes_and_preserves_unrelated_entries(self) -> None:
+        import stat
+
+        created: list[Path] = []
+
+        class Uses(unittest.TestCase):
+            def test_passes(inner) -> None:
+                path = scratch_dir(inner)
+                created.append(path)
+                readonly = path / "readonly.txt"
+                readonly.write_text("locked", encoding="utf-8")
+                readonly.chmod(stat.S_IREAD)
+
+            def test_fails(inner) -> None:
+                created.append(scratch_dir(inner, prefix="wpo-lint-"))
+                inner.fail("deliberate")
+
+            def test_errors(inner) -> None:
+                created.append(scratch_dir(inner, prefix="wpo-e2e-"))
+                raise RuntimeError("boom")
+
+            def test_skips(inner) -> None:
+                created.append(scratch_dir(inner))
+                inner.skipTest("skipped after creating scratch")
+
+        class SkipInSetUp(unittest.TestCase):
+            def setUp(inner) -> None:
+                created.append(scratch_dir(inner))
+                inner.skipTest("skipped in setUp")
+
+            def test_never_runs(inner) -> None:
+                inner.fail("unreachable")
+
+        class ErrorInSetUp(unittest.TestCase):
+            def setUp(inner) -> None:
+                created.append(scratch_dir(inner))
+                raise RuntimeError("setup boom")
+
+            def test_never_runs(inner) -> None:
+                inner.fail("unreachable")
+
+        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        keep_file = temp_root / "tmp_keep.lock"
+        keep_file.write_text("keep", encoding="utf-8")
+        keep_dirs = [temp_root / name for name in ("tmp_preexisting", "wpo-lint-preexisting", "wpo-e2e-preexisting")]
+        for directory in keep_dirs:
+            directory.mkdir()
+            (directory / "marker.txt").write_text("untouched", encoding="utf-8")
+
+        result = unittest.TestResult()
+        suite = unittest.TestSuite([
+            Uses("test_passes"),
+            Uses("test_fails"),
+            Uses("test_errors"),
+            Uses("test_skips"),
+            SkipInSetUp("test_never_runs"),
+            ErrorInSetUp("test_never_runs"),
+        ])
+        with mock.patch.object(tempfile, "tempdir", str(temp_root)):
+            suite.run(result)
+
+        self.assertEqual((result.testsRun, len(result.failures), len(result.errors), len(result.skipped)), (6, 1, 2, 2))
+        self.assertEqual(len(created), 6)
+        self.assertEqual([path.parent for path in created], [temp_root] * 6)
+        self.assertEqual([path for path in created if path.exists()], [])
+        self.assertEqual(sorted(temp_root.iterdir()), sorted([keep_file, *keep_dirs]))
+        self.assertEqual(keep_file.read_text(encoding="utf-8"), "keep")
+        for directory in keep_dirs:
+            self.assertEqual((directory / "marker.txt").read_text(encoding="utf-8"), "untouched")
+
+    def test_lint_fixture_removes_its_scratch_dir_and_preserves_preexisting_ones(self) -> None:
+        created: list[Path] = []
+
+        class Probe(LintChecksTests):
+            def setUp(inner) -> None:
+                super().setUp()
+                created.append(inner.root)
+
+            def test_passes(inner) -> None:
+                inner.assertTrue(inner.root.is_dir())
+
+            def test_skips(inner) -> None:
+                inner.skipTest("skipped")
+
+        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        keep_dir = temp_root / "wpo-lint-keep"
+        keep_dir.mkdir()
+        (keep_dir / "note.txt").write_text("keep", encoding="utf-8")
+
+        result = unittest.TestResult()
+        with mock.patch.object(tempfile, "tempdir", str(temp_root)):
+            unittest.TestSuite([Probe("test_passes"), Probe("test_skips")]).run(result)
+
+        self.assertEqual((result.testsRun, len(result.failures), len(result.errors), len(result.skipped)), (2, 0, 0, 1))
+        self.assertEqual([path.parent for path in created], [temp_root, temp_root])
+        self.assertEqual([path for path in created if path.exists()], [])
+        self.assertEqual(sorted(temp_root.iterdir()), [keep_dir])
+        self.assertEqual((keep_dir / "note.txt").read_text(encoding="utf-8"), "keep")
+
+
 class DashboardDataTests(unittest.TestCase):
     """The board assembled from run state, read without disturbing it."""
 
@@ -2935,7 +3053,7 @@ class DashboardDataTests(unittest.TestCase):
 
     def test_a_torn_ledger_keeps_its_last_whole_value(self) -> None:
         from wpo.dashboard_data import StampedCache, read_json_file
-        path = Path(tempfile.mkdtemp()) / "attempts.json"
+        path = scratch_dir(self) / "attempts.json"
         cache = StampedCache()
         path.write_text('{"rounds": 2}', encoding="utf-8")
         self.assertEqual(cache.get(path, read_json_file, None), {"rounds": 2})
@@ -2949,7 +3067,7 @@ class DashboardDataTests(unittest.TestCase):
     def test_torn_ledger_retries_when_repair_reuses_the_previous_file_stamp(self) -> None:
         from wpo.dashboard_data import StampedCache, read_json_file
 
-        path = Path(tempfile.mkdtemp()) / "attempts.json"
+        path = scratch_dir(self) / "attempts.json"
         cache = StampedCache()
         with mock.patch("wpo.dashboard_data.file_stamp", side_effect=[(1, 13), (2, 18), (1, 13)]):
             path.write_text('{"rounds": 2}', encoding="utf-8")
@@ -2962,7 +3080,7 @@ class DashboardDataTests(unittest.TestCase):
     def test_session_logs_and_the_journal_are_followed_by_whole_lines(self) -> None:
         from wpo.dashboard_data import SessionLogTracker
         from wpo.events import JournalReader
-        directory = Path(tempfile.mkdtemp())
+        directory = scratch_dir(self)
         log = directory / "attempt-1-builder.claude-opus-high.log"
         log.write_text(assistant_line(1000) + assistant_line(2000)[:20], encoding="utf-8")  # the second turn is half written
         tracker = SessionLogTracker()
@@ -3472,7 +3590,7 @@ class BringMainInAgainTests(unittest.TestCase):
     def setUp(self) -> None:
         from wpo.project import git
         self.git = git
-        base = Path(tempfile.mkdtemp())
+        base = scratch_dir(self)
         self.root, self.tree = base / "repo", base / "wp"
         self.root.mkdir()
         for arguments in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
@@ -3534,7 +3652,7 @@ class MatchesMainTests(unittest.TestCase):
     def test_only_paths_equal_to_mains_current_version_match(self) -> None:
         from wpo.commands import changed_paths, matches_main
         from wpo.project import git
-        tree = Path(tempfile.mkdtemp()) / "repo"
+        tree = scratch_dir(self) / "repo"
         tree.mkdir()
         for arguments in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
             git(tree, *arguments)
@@ -3603,7 +3721,7 @@ class CheckScopeTests(unittest.TestCase):
 
     def test_a_mentioned_path_reaches_only_the_packages_naming_it(self) -> None:
         from wpo import scope
-        tree = Path(tempfile.mkdtemp())
+        tree = scratch_dir(self)
         for name in ("core", "app"):
             (tree / "crates" / name / "src").mkdir(parents=True)
         (tree / "crates" / "core" / "src" / "lib.rs").write_text('const X: &str = include_str!("../../../docs/gates/x.ron");', encoding="utf-8")
@@ -3670,7 +3788,7 @@ class LintChecksTests(unittest.TestCase):
     """`wpo lint`'s checks on WP files in a scratch directory (planning audit, 2026-11-01)."""
 
     def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="wpo-lint-"))
+        self.root = scratch_dir(self, prefix="wpo-lint-")
         self.wp_dir = self.root / "docs" / "plan" / "wp"
         self.wp_dir.mkdir(parents=True)
         self.wps: dict[str, wpfile.WorkPackage] = {}

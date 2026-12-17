@@ -16,8 +16,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
+if str(SKILL_ROOT) not in sys.path:
+    sys.path.insert(0, str(SKILL_ROOT))
+
+from wpo.platform import kill_tree
+
 ENTRY_POINT = SKILL_ROOT / "bin" / "wpo.py"
 FAKE_AGENT = Path(__file__).resolve().parent / "fake_agent.py"
 SHELL = ["cmd", "/c"] if sys.platform == "win32" else ["sh", "-c"]
@@ -66,7 +72,7 @@ def git(root: Path, *arguments: str) -> str:
 
 class EndToEndTest(unittest.TestCase):
     def setUp(self) -> None:
-        base = Path(tempfile.mkdtemp(prefix="wpo-e2e-"))
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="wpo-e2e-")))
         self.root = base / "repo"
         self.root.mkdir()
         git(self.root, "init", "-q", "-b", "main")
@@ -158,8 +164,20 @@ class EndToEndTest(unittest.TestCase):
         return matches[0].read_text()
 
     def wpo(self, *arguments: str) -> subprocess.Popen:
-        return subprocess.Popen([sys.executable, "-I", "-B", str(ENTRY_POINT), *arguments], cwd=self.root, env=self.env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        process = subprocess.Popen([sys.executable, "-I", "-B", str(ENTRY_POINT), *arguments], cwd=self.root, env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def stop() -> None:
+            try:
+                if process.poll() is None:
+                    kill_tree(process.pid)
+                    process.wait(timeout=30)
+            finally:
+                if process.stdout is not None:
+                    process.stdout.close()
+
+        self.addCleanup(stop)
+        return process
 
     def test_two_lanes_to_main(self) -> None:
         # Both worktrees start from the same main, so whichever of WP-0001 and WP-0002 merges second
@@ -247,6 +265,90 @@ class EndToEndTest(unittest.TestCase):
     def events_text(self) -> str:
         path = self.root / ".orchestration" / "runs" / "events.jsonl"
         return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+class EndToEndScratchCleanupTests(unittest.TestCase):
+    """`EndToEndTest.setUp` removes only its own `wpo-e2e-*` scratch root across test outcomes."""
+
+    def test_setup_removes_scratch_directory_across_outcomes_and_preserves_preexisting_ones(self) -> None:
+        created: list[Path] = []
+
+        class Probe(EndToEndTest):
+            def setUp(inner) -> None:
+                super().setUp()
+                created.append(inner.root.parent)
+
+            def test_passes(inner) -> None:
+                inner.assertTrue((inner.root / ".git").is_dir())
+
+            def test_fails(inner) -> None:
+                inner.fail("deliberate")
+
+            def test_errors(inner) -> None:
+                raise RuntimeError("boom")
+
+            def test_skips(inner) -> None:
+                inner.skipTest("skipped")
+
+        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        keep_dir = temp_root / "wpo-e2e-keep"
+        keep_dir.mkdir()
+        (keep_dir / "keep.txt").write_text("untouched", encoding="utf-8")
+        keep_file = temp_root / "tmp_keep.txt"
+        keep_file.write_text("keep", encoding="utf-8")
+
+        result = unittest.TestResult()
+        suite = unittest.TestSuite([
+            Probe("test_passes"),
+            Probe("test_fails"),
+            Probe("test_errors"),
+            Probe("test_skips"),
+        ])
+        with mock.patch.object(tempfile, "tempdir", str(temp_root)):
+            suite.run(result)
+
+        self.assertEqual((result.testsRun, len(result.failures), len(result.errors), len(result.skipped)), (4, 1, 1, 1))
+        self.assertEqual([path.parent for path in created], [temp_root] * 4)
+        self.assertEqual([path for path in created if path.exists()], [])
+        self.assertEqual(sorted(temp_root.iterdir()), sorted([keep_dir, keep_file]))
+        self.assertEqual((keep_dir / "keep.txt").read_text(encoding="utf-8"), "untouched")
+        self.assertEqual(keep_file.read_text(encoding="utf-8"), "keep")
+
+    def test_failing_test_stops_live_wpo_child_before_removing_scratch_dir(self) -> None:
+        created: list[Path] = []
+        started: list[subprocess.Popen] = []
+
+        class Probe(EndToEndTest):
+            def test_fails_while_supervisor_runs(inner) -> None:
+                created.append(inner.root.parent)
+                process = inner.wpo("supervise", "--lane", "beta", "--wps", "WP-0002")
+                started.append(process)
+                pid_file = inner.root / ".orchestration" / "runs" / "supervisor-beta.pid"
+                deadline = time.monotonic() + 10.0
+                while not pid_file.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                inner.assertTrue(pid_file.exists(), "supervisor started before test failed")
+                inner.assertIsNone(process.poll(), "supervisor was still running when test failed")
+                inner.fail("deliberate")
+
+        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        keep_dir = temp_root / "wpo-e2e-keep"
+        keep_dir.mkdir()
+        (keep_dir / "keep.txt").write_text("untouched", encoding="utf-8")
+
+        result = unittest.TestResult()
+        with mock.patch.object(tempfile, "tempdir", str(temp_root)):
+            unittest.TestSuite([Probe("test_fails_while_supervisor_runs")]).run(result)
+
+        self.assertEqual((result.testsRun, len(result.failures), len(result.errors)), (1, 1, 0))
+        self.assertIn("AssertionError: deliberate", result.failures[0][1])
+        self.assertEqual(len(started), 1)
+        self.assertIsNotNone(started[0].poll())
+        self.assertTrue(started[0].stdout is None or started[0].stdout.closed)
+        self.assertEqual([path.parent for path in created], [temp_root])
+        self.assertFalse(created[0].exists())
+        self.assertEqual(sorted(temp_root.iterdir()), [keep_dir])
+        self.assertEqual((keep_dir / "keep.txt").read_text(encoding="utf-8"), "untouched")
 
 
 if __name__ == "__main__":
